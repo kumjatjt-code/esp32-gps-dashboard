@@ -1,87 +1,77 @@
 <!DOCTYPE html>
 <html lang="th">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PM2.5 & DHT11 Smart Dashboard</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <style>
-        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f7f6; margin: 0; padding: 20px; }
-        .container { max-width: 900px; margin: 0 auto; }
-        h1 { text-align: center; color: #333; margin-bottom: 20px; }
-        .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 15px; margin-bottom: 20px; }
-        .card { background: white; padding: 15px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); text-align: center; }
-        .card h3 { margin: 0; color: #666; font-size: 14px; }
-        .card .value { font-size: 28px; font-weight: bold; margin-top: 10px; color: #2c3e50; }
-        .chart-container { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
-    </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SEV / ESP32-C3 Cloud GPS Dashboard</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    body { margin: 0; font-family: 'Segoe UI', sans-serif; background: #0f172a; color: #f8fafc; }
+    .topbar { background: #1e293b; padding: 14px 20px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; border-bottom: 3px solid #38bdf8; }
+    .title { font-size: 18px; font-weight: bold; color: #38bdf8; }
+    .cards { display: flex; flex-wrap: wrap; gap: 15px; align-items: center; }
+    .card { background: #334155; padding: 8px 14px; border-radius: 8px; font-size: 13px; }
+    .card span { display: block; font-size: 16px; font-weight: bold; color: #4ade80; }
+    button { background: #ef4444; color: white; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: bold; }
+    button:hover { background: #dc2626; }
+    #map { height: calc(100vh - 82px); width: 100%; }
+  </style>
 </head>
 <body>
-    <div class="container">
-        <h1>Air Quality & Environment Dashboard</h1>
-        
-        <div class="cards">
-            <div class="card">
-                <h3>PM2.5</h3>
-                <div class="value" id="latest-ug">-- <small style="font-size:14px;">ug/m³</small></div>
-            </div>
-            <div class="card">
-                <h3>ระดับความหนาแน่น</h3>
-                <div class="value" id="latest-percent">-- <small style="font-size:14px;">%</small></div>
-            </div>
-            <div class="card">
-                <h3>อุณหภูมิ</h3>
-                <div class="value" id="latest-temp">-- <small style="font-size:14px;">°C</small></div>
-            </div>
-            <div class="card">
-                <h3>ความชื้น</h3>
-                <div class="value" id="latest-hum">-- <small style="font-size:14px;">%</small></div>
-            </div>
-        </div>
-
-        <div class="chart-container">
-            <canvas id="sensorChart"></canvas>
-        </div>
+  <div class="topbar">
+    <div class="title">🛰️ ESP32-C3 + NEO-7M Telemetry</div>
+    <div class="cards">
+      <div class="card">Status <span id="status">OFFLINE</span></div>
+      <div class="card">Time (UTC+7) <span id="time">--</span></div>
+      <div class="card">Coordinates <span id="coords">0.000000, 0.000000</span></div>
+      <div class="card">Speed <span id="speed">0.0 km/h</span></div>
+      <div class="card">Elevation <span id="alt">0.0 m</span></div>
+      <div class="card">Satellites <span id="sats">0</span></div>
+      <button onclick="clearTrack()">Clear Track</button>
     </div>
+  </div>
+  <div id="map"></div>
 
-    <script>
-        const ctx = document.getElementById('sensorChart').getContext('2d');
-        const chart = new Chart(ctx, {
-            type: 'line',
-            data: {
-                labels: [],
-                datasets: [
-                    { label: 'PM2.5 (ug/m³)', data: [], borderColor: '#e74c3c', backgroundColor: 'rgba(231, 76, 60, 0.1)', fill: true, tension: 0.3 },
-                    { label: 'อุณหภูมิ (°C)', data: [], borderColor: '#f39c12', backgroundColor: 'transparent', tension: 0.3 }
-                ]
-            },
-            options: { responsive: true }
-        });
+  <script>
+    const map = L.map('map').setView([12.9228, 101.0105], 15);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
 
-        async function updateDashboard() {
-            try {
-                const response = await fetch('/api/pm25/history');
-                const data = await response.json();
+    const marker = L.marker([12.9228, 101.0105]).addTo(map);
+    const polyline = L.polyline([], { color: '#38bdf8', weight: 5 }).addTo(map);
 
-                if (data.length > 0) {
-                    const latest = data[data.length - 1];
-                    document.getElementById('latest-ug').innerText = latest.pm25_ug;
-                    document.getElementById('latest-percent').innerText = latest.pm25_percent;
-                    document.getElementById('latest-temp').innerText = latest.temp;
-                    document.getElementById('latest-hum').innerText = latest.hum;
+    async function updateDashboard() {
+      try {
+        const res = await fetch('/api/gps');
+        const data = await res.json();
+        const cur = data.current;
 
-                    chart.data.labels = data.map(item => item.time);
-                    chart.data.datasets[0].data = data.map(item => item.pm25_ug);
-                    chart.data.datasets[1].data = data.map(item => item.temp);
-                    chart.update();
-                }
-            } catch (err) {
-                console.error("Error fetching data:", err);
-            }
+        document.getElementById('status').innerText = cur.valid ? 'GPS FIXED' : 'SEARCHING';
+        document.getElementById('status').style.color = cur.valid ? '#4ade80' : '#facc15';
+        document.getElementById('time').innerText = cur.time;
+        document.getElementById('coords').innerText = `${cur.lat.toFixed(6)}, ${cur.lng.toFixed(6)}`;
+        document.getElementById('speed').innerText = `${cur.speed.toFixed(1)} km/h`;
+        document.getElementById('alt').innerText = `${cur.alt.toFixed(1)} m`;
+        document.getElementById('sats').innerText = cur.sats;
+
+        if (cur.valid) {
+          const pos = [cur.lat, cur.lng];
+          marker.setLatLng(pos);
+          polyline.setLatLngs(data.history);
+          map.panTo(pos);
         }
+      } catch (e) { console.error(e); }
+    }
 
-        setInterval(updateDashboard, 3000);
-        updateDashboard();
-    </script>
+    async function clearTrack() {
+      await fetch('/api/clear', { method: 'POST' });
+      polyline.setLatLngs([]);
+    }
+
+    setInterval(updateDashboard, 2500);
+    updateDashboard();
+  </script>
 </body>
 </html>
