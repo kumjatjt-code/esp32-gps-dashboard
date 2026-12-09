@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SEV / ESP32-C3 Cloud GPS Dashboard</title>
+  <title>SEV / ESP32-C3 Ultra-HD GPS Dashboard</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
@@ -24,15 +24,16 @@
 </head>
 <body>
   <div class="topbar">
-    <div class="title">🛰️ ESP32-C3 + NEO-7M Telemetry</div>
+    <div class="title">🛰️ ESP32-C3 + NEO-7M Ultra-HD Telemetry</div>
     <div class="cards">
       <div class="card">Status <span id="status">OFFLINE</span></div>
       <div class="card">Connected WiFi <span id="wifi" style="color:#38bdf8">--</span></div>
       <div class="card">Time (UTC+7) <span id="time">--</span></div>
       <div class="card">Coordinates <span id="coords">0.000000, 0.000000</span></div>
       <div class="card">Speed <span id="speed">0.0 km/h</span></div>
+      <div class="card">Distance <span id="dist" style="color:#fbbf24">0 m</span></div>
       <div class="card">Elevation <span id="alt">0.0 m</span></div>
-      <div class="card">Sats / HDOP <span id="sats">0 / --</span></div>
+      <div class="card">Sats / Accuracy <span id="sats">0 / --</span></div>
     </div>
   </div>
 
@@ -41,7 +42,7 @@
     <button class="green" onclick="togglePlay()" id="playBtn">▶ Play History</button>
     <span>Timeline (<span id="pointCount">0</span> pts):</span>
     <input type="range" id="timeline" min="0" max="0" value="0" oninput="scrubHistory(this.value)">
-    <span id="playbackInfo" style="color:#fbbf24; font-weight:bold;">Live Mode</span>
+    <span id="playbackInfo" style="color:#fbbf24; font-weight:bold;">Live Mode (Zoom 23x Ready)</span>
     <button onclick="exportCSV()">📥 Export CSV</button>
     <button class="red" onclick="clearTrack()">Clear Track</button>
   </div>
@@ -49,36 +50,81 @@
   <div id="map"></div>
 
   <script>
-    const streetMap = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 20,
-      attribution: '&copy; OpenStreetMap'
+    // 1. ชั้นแผนที่ความละเอียดสูงพิเศษ (รองรับ Super-Zoom ถึงระดับ 23)
+    const googleHybrid = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+      maxZoom: 23,
+      maxNativeZoom: 21,
+      attribution: '&copy; Google Hybrid Satellite'
     });
-    const satelliteMap = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 20,
+
+    const googleStreets = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', {
+      maxZoom: 23,
+      maxNativeZoom: 21,
+      attribution: '&copy; Google Maps'
+    });
+
+    const esriSat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 23,
+      maxNativeZoom: 19,
       attribution: '&copy; Esri World Imagery'
     });
 
+    const osmMap = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 23,
+      maxNativeZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    });
+
+    // ตั้งค่าเริ่มต้นเป็น Google Hybrid (เห็นทั้งภาพดาวเทียมคมชัดและชื่อถนน/อาคาร) ซูมระดับ 20
     const map = L.map('map', {
       center: [13.736717, 100.523186],
-      zoom: 18,
-      layers: [streetMap]
+      zoom: 20,
+      maxZoom: 23,
+      layers: [googleHybrid]
     });
+
+    // เพิ่มสเกลไม้บรรทัดวัดระยะจริง (หน่วยเมตร) มุมซ้ายล่าง
+    L.control.scale({ imperial: false, metric: true, maxWidth: 200 }).addTo(map);
+
+    // เมนูสลับชั้นแผนที่มุมขวาบน
     L.control.layers({
-      "🗺️ แผนที่ถนนละเอียด (Street)": streetMap,
-      "🛰️ ภาพถ่ายดาวเทียม (Satellite)": satelliteMap
+      "🛰️ ดาวเทียมความละเอียดสูง + ชื่อถนน (Google Hybrid)": googleHybrid,
+      "🗺️ แผนที่ถนนละเอียด (Google Streets)": googleStreets,
+      "🌍 ภาพถ่ายดาวเทียม (Esri Satellite)": esriSat,
+      "📍 แผนที่ลายเส้น (OpenStreetMap)": osmMap
     }).addTo(map);
 
+    // หมุดตำแหน่งปัจจุบัน + วงกลมรัศมีความแม่นยำ (Accuracy Circle)
     const liveMarker = L.marker([13.736717, 100.523186]).addTo(map);
-    const replayMarker = L.circleMarker([13.736717, 100.523186], {
-      radius: 9, color: '#ea580c', fillColor: '#fbbf24', fillOpacity: 1
+    const accuracyCircle = L.circle([13.736717, 100.523186], {
+      radius: 3,
+      color: '#38bdf8',
+      fillColor: '#38bdf8',
+      fillOpacity: 0.18,
+      weight: 1.5
     }).addTo(map);
 
-    const polyline = L.polyline([], { color: '#38bdf8', weight: 5 }).addTo(map);
+    const replayMarker = L.circleMarker([13.736717, 100.523186], {
+      radius: 8, color: '#ea580c', fillColor: '#fbbf24', fillOpacity: 1
+    }).addTo(map);
+
+    // เส้นทางวิ่ง 2 ชั้น (ขอบดำ + เส้นในสีสว่าง เพื่อให้ตัดกับภาพถ่ายดาวเทียมชัดเจน)
+    const polylineBorder = L.polyline([], { color: '#000000', weight: 7, opacity: 0.6 }).addTo(map);
+    const polyline = L.polyline([], { color: '#00e676', weight: 4, opacity: 1 }).addTo(map);
     let waypointDots = L.layerGroup().addTo(map);
 
     let historyData = [];
     let autoFollow = true;
     let playInterval = null;
+
+    // คำนวณระยะทางรวมจากจุดทั้งหมด (หน่วยเมตร)
+    function calcTotalDistance(points) {
+      let total = 0;
+      for (let i = 1; i < points.length; i++) {
+        total += map.distance([points[i-1].lat, points[i-1].lng], [points[i].lat, points[i].lng]);
+      }
+      return total;
+    }
 
     function toggleFollow() {
       autoFollow = !autoFollow;
@@ -133,7 +179,7 @@
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
-      link.download = `GPS_Track_${new Date().toISOString().slice(0,10)}.csv`;
+      link.download = `GPS_UltraHD_Track_${new Date().toISOString().slice(0,10)}.csv`;
       link.click();
     }
 
@@ -151,7 +197,13 @@
         document.getElementById('coords').innerText = `${cur.lat.toFixed(6)}, ${cur.lng.toFixed(6)}`;
         document.getElementById('speed').innerText = `${cur.speed.toFixed(1)} km/h`;
         document.getElementById('alt').innerText = `${cur.alt.toFixed(1)} m`;
-        document.getElementById('sats').innerText = `${cur.sats} / ${cur.hdop ? cur.hdop.toFixed(2) : '--'}`;
+
+        // คำนวณรัศมีความคลาดเคลื่อนโดยประมาณจากค่า HDOP
+        const estErrorM = cur.hdop ? (cur.hdop * 2.5) : 5.0;
+        document.getElementById('sats').innerText = `${cur.sats} sats (±${estErrorM.toFixed(1)}m)`;
+
+        const distM = calcTotalDistance(historyData);
+        document.getElementById('dist').innerText = distM >= 1000 ? `${(distM/1000).toFixed(3)} km` : `${distM.toFixed(1)} m`;
 
         document.getElementById('pointCount').innerText = historyData.length;
         const slider = document.getElementById('timeline');
@@ -159,13 +211,14 @@
 
         if (historyData.length > 0) {
           const latlngs = historyData.map(p => [p.lat, p.lng]);
+          polylineBorder.setLatLngs(latlngs);
           polyline.setLatLngs(latlngs);
 
           waypointDots.clearLayers();
           historyData.forEach((p, idx) => {
             L.circleMarker([p.lat, p.lng], {
-              radius: 4, color: '#38bdf8', fillColor: '#ffffff', fillOpacity: 0.9
-            }).bindPopup(`<b>จุดที่ ${idx + 1}</b><br>เวลา: ${p.time}<br>ความเร็ว: ${p.speed.toFixed(1)} km/h<br>ความสูง: ${p.alt.toFixed(1)} m`)
+              radius: 3.5, color: '#000000', fillColor: '#00e676', fillOpacity: 1, weight: 1
+            }).bindPopup(`<b>จุดที่ ${idx + 1}</b><br>เวลา: ${p.time}<br>พิกัด: ${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}<br>ความเร็ว: ${p.speed.toFixed(1)} km/h<br>ความสูง: ${p.alt.toFixed(1)} m`)
               .addTo(waypointDots);
           });
         }
@@ -173,6 +226,9 @@
         if (cur.valid) {
           const pos = [cur.lat, cur.lng];
           liveMarker.setLatLng(pos);
+          accuracyCircle.setLatLng(pos);
+          accuracyCircle.setRadius(estErrorM);
+
           if (autoFollow && !playInterval) {
             slider.value = slider.max;
             replayMarker.setLatLng(pos);
@@ -185,9 +241,11 @@
     async function clearTrack() {
       await fetch('/api/clear', { method: 'POST' });
       historyData = [];
+      polylineBorder.setLatLngs([]);
       polyline.setLatLngs([]);
       waypointDots.clearLayers();
       document.getElementById('pointCount').innerText = '0';
+      document.getElementById('dist').innerText = '0 m';
       document.getElementById('timeline').max = 0;
     }
 
