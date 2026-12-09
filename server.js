@@ -7,26 +7,36 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// เก็บข้อมูลล่าสุดและประวัติเส้นทาง 500 จุดล่าสุดในหน่วยความจำ
 let latestGps = {
-  lat: 12.9228,
-  lng: 101.0105,
+  lat: 13.736717,
+  lng: 100.523186,
   speed: 0,
   alt: 0,
   sats: 0,
+  hdop: 99.9,
+  wifi: "Waiting...",
   valid: false,
   time: "Waiting for ESP32-C3..."
 };
 let trackHistory = [];
 
-// รับข้อมูลจาก ESP32-C3
 app.post('/api/gps', (req, res) => {
   const data = req.body;
   if (data && typeof data.lat === 'number' && typeof data.lng === 'number') {
     latestGps = data;
     if (data.valid) {
-      trackHistory.push([data.lat, data.lng]);
-      if (trackHistory.length > 500) trackHistory.shift();
+      // บันทึกจุดลงประวัติเมื่อเคลื่อนที่ (>= 1.5 km/h) หรือเป็นจุดแรก
+      if (data.speed >= 1.5 || trackHistory.length === 0) {
+        trackHistory.push({
+          lat: data.lat,
+          lng: data.lng,
+          speed: data.speed,
+          alt: data.alt,
+          sats: data.sats,
+          time: data.time
+        });
+        if (trackHistory.length > 2000) trackHistory.shift();
+      }
     }
     res.status(200).json({ status: 'ok' });
   } else {
@@ -34,12 +44,10 @@ app.post('/api/gps', (req, res) => {
   }
 });
 
-// ส่งข้อมูลให้หน้าเว็บ Dashboard
 app.get('/api/gps', (req, res) => {
   res.json({ current: latestGps, history: trackHistory });
 });
 
-// ปุ่มล้างเส้นทางบนแผนที่
 app.post('/api/clear', (req, res) => {
   trackHistory = [];
   res.json({ status: 'cleared' });
