@@ -8,14 +8,18 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
     body { margin: 0; font-family: 'Segoe UI', sans-serif; background: #0f172a; color: #f8fafc; }
-    .topbar { background: #1e293b; padding: 14px 20px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; border-bottom: 3px solid #38bdf8; }
-    .title { font-size: 18px; font-weight: bold; color: #38bdf8; }
-    .cards { display: flex; flex-wrap: wrap; gap: 15px; align-items: center; }
-    .card { background: #334155; padding: 8px 14px; border-radius: 8px; font-size: 13px; }
-    .card span { display: block; font-size: 16px; font-weight: bold; color: #4ade80; }
-    button { background: #ef4444; color: white; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: bold; }
-    button:hover { background: #dc2626; }
-    #map { height: calc(100vh - 82px); width: 100%; }
+    .topbar { background: #1e293b; padding: 10px 18px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; border-bottom: 2px solid #38bdf8; gap: 10px; }
+    .title { font-size: 16px; font-weight: bold; color: #38bdf8; }
+    .cards { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .card { background: #334155; padding: 6px 12px; border-radius: 6px; font-size: 12px; }
+    .card span { display: block; font-size: 14px; font-weight: bold; color: #4ade80; }
+    .playback-bar { background: #1e293b; padding: 8px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; border-bottom: 1px solid #334155; font-size: 13px; }
+    input[type=range] { flex: 1; min-width: 150px; cursor: pointer; }
+    button { background: #0284c7; color: white; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; }
+    button:hover { opacity: 0.9; }
+    button.green { background: #16a34a; }
+    button.red { background: #dc2626; }
+    #map { height: calc(100vh - 118px); width: 100%; }
   </style>
 </head>
 <body>
@@ -23,54 +27,171 @@
     <div class="title">🛰️ ESP32-C3 + NEO-7M Telemetry</div>
     <div class="cards">
       <div class="card">Status <span id="status">OFFLINE</span></div>
+      <div class="card">Connected WiFi <span id="wifi" style="color:#38bdf8">--</span></div>
       <div class="card">Time (UTC+7) <span id="time">--</span></div>
       <div class="card">Coordinates <span id="coords">0.000000, 0.000000</span></div>
       <div class="card">Speed <span id="speed">0.0 km/h</span></div>
       <div class="card">Elevation <span id="alt">0.0 m</span></div>
-      <div class="card">Satellites <span id="sats">0</span></div>
-      <button onclick="clearTrack()">Clear Track</button>
+      <div class="card">Sats / HDOP <span id="sats">0 / --</span></div>
     </div>
   </div>
+
+  <div class="playback-bar">
+    <button onclick="toggleFollow()" id="followBtn">Auto-Center: ON</button>
+    <button class="green" onclick="togglePlay()" id="playBtn">▶ Play History</button>
+    <span>Timeline (<span id="pointCount">0</span> pts):</span>
+    <input type="range" id="timeline" min="0" max="0" value="0" oninput="scrubHistory(this.value)">
+    <span id="playbackInfo" style="color:#fbbf24; font-weight:bold;">Live Mode</span>
+    <button onclick="exportCSV()">📥 Export CSV</button>
+    <button class="red" onclick="clearTrack()">Clear Track</button>
+  </div>
+
   <div id="map"></div>
 
   <script>
-    const map = L.map('map').setView([12.9228, 101.0105], 15);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors'
+    const streetMap = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 20,
+      attribution: '&copy; OpenStreetMap'
+    });
+    const satelliteMap = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 20,
+      attribution: '&copy; Esri World Imagery'
+    });
+
+    const map = L.map('map', {
+      center: [13.736717, 100.523186],
+      zoom: 18,
+      layers: [streetMap]
+    });
+    L.control.layers({
+      "🗺️ แผนที่ถนนละเอียด (Street)": streetMap,
+      "🛰️ ภาพถ่ายดาวเทียม (Satellite)": satelliteMap
     }).addTo(map);
 
-    const marker = L.marker([12.9228, 101.0105]).addTo(map);
+    const liveMarker = L.marker([13.736717, 100.523186]).addTo(map);
+    const replayMarker = L.circleMarker([13.736717, 100.523186], {
+      radius: 9, color: '#ea580c', fillColor: '#fbbf24', fillOpacity: 1
+    }).addTo(map);
+
     const polyline = L.polyline([], { color: '#38bdf8', weight: 5 }).addTo(map);
+    let waypointDots = L.layerGroup().addTo(map);
+
+    let historyData = [];
+    let autoFollow = true;
+    let playInterval = null;
+
+    function toggleFollow() {
+      autoFollow = !autoFollow;
+      document.getElementById('followBtn').innerText = 'Auto-Center: ' + (autoFollow ? 'ON' : 'OFF');
+      if (autoFollow) document.getElementById('playbackInfo').innerText = 'Live Mode';
+    }
+
+    function scrubHistory(index) {
+      if (historyData.length === 0) return;
+      autoFollow = false;
+      document.getElementById('followBtn').innerText = 'Auto-Center: OFF';
+      const idx = parseInt(index);
+      const pt = historyData[idx];
+      replayMarker.setLatLng([pt.lat, pt.lng]);
+      const info = `จุดที่ ${idx + 1}/${historyData.length} | เวลา: ${pt.time} | ความเร็ว: ${pt.speed.toFixed(1)} km/h | สูง: ${pt.alt.toFixed(1)} m`;
+      document.getElementById('playbackInfo').innerText = info;
+      replayMarker.bindPopup(info).openPopup();
+      map.panTo([pt.lat, pt.lng]);
+    }
+
+    function togglePlay() {
+      if (playInterval) {
+        clearInterval(playInterval);
+        playInterval = null;
+        document.getElementById('playBtn').innerText = '▶ Play History';
+        return;
+      }
+      if (historyData.length === 0) return;
+      document.getElementById('playBtn').innerText = '⏸ Pause';
+      const slider = document.getElementById('timeline');
+      let currentIdx = parseInt(slider.value);
+      if (currentIdx >= historyData.length - 1) currentIdx = 0;
+
+      playInterval = setInterval(() => {
+        slider.value = currentIdx;
+        scrubHistory(currentIdx);
+        currentIdx++;
+        if (currentIdx >= historyData.length) {
+          clearInterval(playInterval);
+          playInterval = null;
+          document.getElementById('playBtn').innerText = '▶ Play History';
+        }
+      }, 400);
+    }
+
+    function exportCSV() {
+      if (historyData.length === 0) return alert('ยังไม่มีข้อมูลเส้นทางสำหรับดาวน์โหลด');
+      let csv = "Index,Time_UTC7,Latitude,Longitude,Speed_kmh,Altitude_m,Satellites\n";
+      historyData.forEach((pt, i) => {
+        csv += `${i+1},"${pt.time}",${pt.lat},${pt.lng},${pt.speed},${pt.alt},${pt.sats}\n`;
+      });
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `GPS_Track_${new Date().toISOString().slice(0,10)}.csv`;
+      link.click();
+    }
 
     async function updateDashboard() {
       try {
         const res = await fetch('/api/gps');
         const data = await res.json();
         const cur = data.current;
+        historyData = data.history || [];
 
         document.getElementById('status').innerText = cur.valid ? 'GPS FIXED' : 'SEARCHING';
         document.getElementById('status').style.color = cur.valid ? '#4ade80' : '#facc15';
+        document.getElementById('wifi').innerText = cur.wifi || '--';
         document.getElementById('time').innerText = cur.time;
         document.getElementById('coords').innerText = `${cur.lat.toFixed(6)}, ${cur.lng.toFixed(6)}`;
         document.getElementById('speed').innerText = `${cur.speed.toFixed(1)} km/h`;
         document.getElementById('alt').innerText = `${cur.alt.toFixed(1)} m`;
-        document.getElementById('sats').innerText = cur.sats;
+        document.getElementById('sats').innerText = `${cur.sats} / ${cur.hdop ? cur.hdop.toFixed(2) : '--'}`;
+
+        document.getElementById('pointCount').innerText = historyData.length;
+        const slider = document.getElementById('timeline');
+        slider.max = historyData.length > 0 ? historyData.length - 1 : 0;
+
+        if (historyData.length > 0) {
+          const latlngs = historyData.map(p => [p.lat, p.lng]);
+          polyline.setLatLngs(latlngs);
+
+          waypointDots.clearLayers();
+          historyData.forEach((p, idx) => {
+            L.circleMarker([p.lat, p.lng], {
+              radius: 4, color: '#38bdf8', fillColor: '#ffffff', fillOpacity: 0.9
+            }).bindPopup(`<b>จุดที่ ${idx + 1}</b><br>เวลา: ${p.time}<br>ความเร็ว: ${p.speed.toFixed(1)} km/h<br>ความสูง: ${p.alt.toFixed(1)} m`)
+              .addTo(waypointDots);
+          });
+        }
 
         if (cur.valid) {
           const pos = [cur.lat, cur.lng];
-          marker.setLatLng(pos);
-          polyline.setLatLngs(data.history);
-          map.panTo(pos);
+          liveMarker.setLatLng(pos);
+          if (autoFollow && !playInterval) {
+            slider.value = slider.max;
+            replayMarker.setLatLng(pos);
+            map.panTo(pos);
+          }
         }
       } catch (e) { console.error(e); }
     }
 
     async function clearTrack() {
       await fetch('/api/clear', { method: 'POST' });
+      historyData = [];
       polyline.setLatLngs([]);
+      waypointDots.clearLayers();
+      document.getElementById('pointCount').innerText = '0';
+      document.getElementById('timeline').max = 0;
     }
 
-    setInterval(updateDashboard, 2500);
+    setInterval(updateDashboard, 1500);
     updateDashboard();
   </script>
 </body>
